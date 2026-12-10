@@ -97,7 +97,7 @@ pip install -r webapp/requirements-api.txt
 uvicorn webapp.api:app --reload
 ```
 
-`POST /api/analyse {"url": "..."}` returns a job id; poll `GET /api/analyse/{id}`. Deploy to Fly with a plain `fly deploy` (ships the FastAPI image).
+`POST /api/analyse {"url": "..."}` returns a job id; poll `GET /api/analyse/{id}`. Deploy to Fly with a plain `fly deploy` (ships the FastAPI image); see [DEPLOY.md](DEPLOY.md).
 
 Finished analyses are kept in a SQLite file at `FORAGE_DB_PATH` (default `webapp/forage.db`; the Fly deploy puts it on a volume). Run **one** instance: job progress is in process memory, so a second instance answers `404 job not found` to every poll it receives.
 
@@ -127,7 +127,9 @@ forage/
 │   ├── fetchers.py             # Sitemap, robots.txt, spider, Common Crawl
 │   ├── ssrf.py                 # SSRF guard — validates every outbound fetch
 │   ├── sitemap_parse.py        # SSRF/XXE-safe sitemap parser
-│   └── audit_log.py            # SQLite log of recent audits
+│   ├── store.py                # SQLite store of finished analyses
+│   ├── stringer_auth.py        # Signature check for the newsroom hub endpoints
+│   └── operator_run.py         # Run one site by hand, with its access headers
 │
 ├── example_priority.yaml       # Sample editorial priority config
 └── requirements.txt            # Python dependencies
@@ -142,7 +144,7 @@ forage/
 | sitemap.xml | URL inventory, section structure, lastmod dates | Public |
 | robots.txt | Crawl directives, blocked paths | Public |
 | Site spider | Click depth from homepage, internal link structure | Public |
-| Common Crawl | AI crawler coverage by section | Public API |
+| Common Crawl | AI crawler coverage by section, from the newest crawl (named in the report) | Public API |
 | Server access logs | Actual bot behaviour (ground truth) | Requires server access |
 | Google Search Console | Crawl Stats, index coverage | Requires GSC access |
 

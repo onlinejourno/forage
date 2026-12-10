@@ -1,12 +1,15 @@
-"""Forage — JSON API over the existing public-data analysis.
+"""Forage — JSON API over the public-data analysis.
 
-Wraps the proven `fetchers` logic (sitemap, robots.txt, shallow spider, Common
+Runs the `fetchers` logic (sitemap, robots.txt, shallow spider, Common
 Crawl) and returns ready-to-render JSON for the OnlineJourno Tools front-end.
 
 The analysis is slow (spider + Common Crawl with polite delays), so it runs as a
 background job: POST /api/analyse returns a job_id; the client polls
-GET /api/analyse/{job_id} until status == "done". State is in-memory (single
-machine) — no database, matching the no-login, public-data design.
+GET /api/analyse/{job_id} until status == "done". Job progress is held in
+memory (single machine). Each finished result is also saved by webapp/store.py
+to a SQLite file (FORAGE_DB_PATH, on the Fly volume), which is what the signed
+Stringer endpoints read. No accounts and no personal data: only the site
+analysed and its public-data result.
 """
 
 import json
@@ -140,8 +143,10 @@ def _run_site(url: str, set_step) -> dict:
     if not sm.empty:
         sections = sm["section"].tolist()[:10]
         set_step("Checking Common Crawl coverage…")
-        res["cc"] = fetchers.common_crawl_coverage(url, sections)
+        res["cc_snapshot"] = fetchers.latest_cc_snapshot()
+        res["cc"] = fetchers.common_crawl_coverage(url, sections, snapshot=res["cc_snapshot"])
     else:
+        res["cc_snapshot"] = None
         res["cc"] = pd.DataFrame()
     return res
 
@@ -232,16 +237,25 @@ def _briefing(url: str, main: dict, ranks: dict) -> str:
     if not issues:
         lines.append("✅ No major robots.txt issues.")
 
-    if not cc.empty:
-        lines += ["", "## AI crawler coverage (Common Crawl)"]
-        low = cc[cc["cc_url_count"] < 5]
-        for _, row in low.iterrows():
-            rank = ranks.get(row["section"], 99)
-            if rank <= 4:
+    snap = main.get("cc_snapshot")
+    if not cc.empty and not snap:
+        lines += ["", "## AI crawler coverage (Common Crawl)",
+                  "Common Crawl's list of crawls could not be read, so AI crawler coverage "
+                  "was not checked this time."]
+    elif not cc.empty:
+        lines += ["", f"## AI crawler coverage (Common Crawl, {snap['name']})"]
+        counts = pd.to_numeric(cc["cc_url_count"], errors="coerce")
+        for section, n in zip(cc["section"], counts):
+            if pd.isna(n) or n >= 5:
+                continue
+            if ranks.get(section, 99) <= 4:
                 lines.append(
-                    f"- **{str(row['section']).title()}** has only {int(row['cc_url_count'])} URLs in "
+                    f"- **{str(section).title()}** has only {int(n)} URLs in "
                     "Common Crawl (used by AI training datasets). This content may be absent from AI answers."
                 )
+        unknown = [str(sec) for sec, n in zip(cc["section"], counts) if pd.isna(n)]
+        if unknown:
+            lines.append("- Common Crawl could not be checked for: " + ", ".join(unknown) + ".")
 
     lines += [
         "",
@@ -278,6 +292,9 @@ def _build_result(req: AnalyseRequest, set_step) -> dict:
         "robots": main["robots"],
         "robots_issues": [{"level": lv, "message": m} for lv, m in main["robots_issues"]],
         "cc": _records(main["cc"]),
+        # Which Common Crawl the coverage figures come from, so the report
+        # can say how old they are. None: the list of crawls could not be read.
+        "cc_snapshot": main.get("cc_snapshot"),
         "competitors": _competitor_rows(all_sites) if req.competitors else [],
         "briefing": _briefing(req.url, main, ranks),
     }
