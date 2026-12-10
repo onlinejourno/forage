@@ -132,31 +132,80 @@ def robots_issues(robots: dict) -> list:
 # Common Crawl index — proxy for AI crawler coverage
 # ---------------------------------------------------------------------------
 
-CC_INDEX_API = "https://index.commoncrawl.org/CC-MAIN-2025-13-index"
+CC_COLLINFO = "https://index.commoncrawl.org/collinfo.json"
+CC_SNAPSHOT_TTL = 6 * 3600   # Common Crawl publishes a new crawl about monthly
 
-def common_crawl_coverage(site_url: str, sections: list, max_per_section: int = 100) -> pd.DataFrame:
-    """Check Common Crawl index for coverage of each section.
-    Returns a DataFrame with section, cc_url_count.
-    Common Crawl is a reasonable proxy for which content AI crawlers
-    (many of which are built on CC data) have ingested.
+_cc_cache: dict = {"at": 0.0, "snapshot": None}
+
+
+def latest_cc_snapshot() -> dict | None:
+    """The newest Common Crawl index, as {"id", "name", "api"}.
+
+    Read from Common Crawl's own list of crawls rather than written into the
+    code: a fixed snapshot silently ages, and every report built on it
+    describes the web as it was on that crawl's date. Returns None when the
+    list cannot be read, so the caller reports "not checked" instead of
+    falling back to an old crawl without saying so. Cached for a few hours.
+    """
+    now = time.time()
+    if _cc_cache["snapshot"] and now - _cc_cache["at"] < CC_SNAPSHOT_TTL:
+        return _cc_cache["snapshot"]
+    try:
+        r = requests.get(CC_COLLINFO, headers=HEADERS, timeout=TIMEOUT)
+        r.raise_for_status()
+        crawls = r.json()
+    except (requests.RequestException, ValueError):
+        return None
+    if not isinstance(crawls, list):
+        return None
+    ids = [c for c in crawls if isinstance(c, dict) and str(c.get("id", "")).startswith("CC-MAIN-")]
+    if not ids:
+        return None
+    newest = max(ids, key=lambda c: str(c["id"]))  # CC-MAIN-YYYY-WW sorts by date
+    snapshot = {
+        "id": str(newest["id"]),
+        "name": str(newest.get("name") or newest["id"]),
+        "api": str(newest.get("cdx-api") or f"https://index.commoncrawl.org/{newest['id']}-index"),
+    }
+    _cc_cache.update(at=now, snapshot=snapshot)
+    return snapshot
+
+
+def common_crawl_coverage(site_url: str, sections: list, max_per_section: int = 100,
+                          snapshot: dict | None = None) -> pd.DataFrame:
+    """Check a Common Crawl index for coverage of each section.
+
+    Returns a DataFrame with section, cc_url_count. Common Crawl is a
+    reasonable proxy for which content AI crawlers (many of which are built
+    on CC data) have ingested.
+
+    cc_url_count is None where the answer is unknown -- no snapshot, a
+    network error, or an error from Common Crawl -- never 0, because 0 means
+    "Common Crawl has none of this section", a finding a newsroom would act on.
+    Common Crawl answers 404 when it holds no captures; that is a real 0.
     """
     host = urlparse(site_url).netloc
     rows = []
     for section in sections:
-        query = f"{host}/{section}/*" if section != "(root)" else host
-        try:
-            r = requests.get(
-                CC_INDEX_API,
-                params={"url": query, "output": "json", "limit": max_per_section},
-                headers=HEADERS,
-                timeout=TIMEOUT,
-            )
-            count = len([l for l in r.text.strip().splitlines() if l])
-        except Exception:
-            count = 0
+        count = None
+        if snapshot:
+            query = f"{host}/{section}/*" if section != "(root)" else host
+            try:
+                r = requests.get(
+                    snapshot["api"],
+                    params={"url": query, "output": "json", "limit": max_per_section},
+                    headers=HEADERS,
+                    timeout=TIMEOUT,
+                )
+                if r.status_code == 404:
+                    count = 0
+                elif r.status_code == 200:
+                    count = len([l for l in r.text.strip().splitlines() if l])
+            except requests.RequestException:
+                count = None
+            time.sleep(0.3)  # be polite to CC API
         rows.append({"section": section, "cc_url_count": count})
-        time.sleep(0.3)  # be polite to CC API
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["section", "cc_url_count"])
 
 
 # ---------------------------------------------------------------------------
