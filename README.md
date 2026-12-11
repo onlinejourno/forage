@@ -86,9 +86,19 @@ Built as an open-source tool to give journalists a seat at the table in conversa
 
 ---
 
+## Running Forage on your own machine
+
+With Docker, from this folder:
+
+```bash
+docker compose up --build -d
+```
+
+Then open http://localhost:8080. Forage opens on a one-page screen: type a site, wait a few minutes, read the report. Set `WEB_PORT` in a `.env` file to use another port. The [OnlineJourno installer](https://github.com/onlinejourno/installer) does the same in a few clicks.
+
 ## Running the API locally
 
-The dashboard at [tools.onlinejourno.com](https://tools.onlinejourno.com/forage) is a thin front-end over this FastAPI JSON API. To self-host the API:
+The hosted dashboard at [tools.onlinejourno.com](https://tools.onlinejourno.com/forage) is a front-end over this FastAPI JSON API; the screen at `/` is a simpler one built in. To run it without Docker:
 
 ```bash
 git clone https://github.com/onlinejourno/forage.git

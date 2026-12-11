@@ -21,12 +21,14 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -327,6 +329,16 @@ def _run_job(job_id: str, req: AnalyseRequest):
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
+SCREEN = Path(__file__).parent / "static" / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def screen():
+    # The one-page screen, so a self-hosted Forage opens on something a person
+    # can use. It calls this API by relative address, so any host or port works.
+    return FileResponse(SCREEN, media_type="text/html")
+
 
 @app.get("/api/health")
 def health():
