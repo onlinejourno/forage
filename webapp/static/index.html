@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forage: how crawlers see your site</title>
+<style>
+  :root { --ink:#1b1b1b; --muted:#5f5f5f; --line:#d9d6cf; --paper:#fbfaf7; --accent:#8a3b12; --warn:#9a5b00; --bad:#a1261c; --ok:#2f6b3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 Georgia, "Times New Roman", serif; color:var(--ink); background:var(--paper); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 36px 0 8px; border-top: 1px solid var(--line); padding-top: 20px; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  label { display:block; font: 600 .9rem/1.4 system-ui, sans-serif; margin: 16px 0 6px; }
+  .hint { font: .85rem/1.4 system-ui, sans-serif; color: var(--muted); margin: 4px 0 0; }
+  input, textarea { width:100%; font: 1rem system-ui, sans-serif; padding: 10px 12px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  textarea { min-height: 72px; }
+  details { margin-top: 12px; font-family: system-ui, sans-serif; }
+  button { margin-top: 20px; font: 600 1rem system-ui, sans-serif; padding: 11px 22px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:default; }
+  #status { font: .95rem system-ui, sans-serif; margin-top: 16px; min-height: 1.5em; }
+  #status.error { color: var(--bad); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font: .9rem/1.4 system-ui, sans-serif; margin-top: 8px; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+  .flag-bad { color: var(--bad); font-weight: 600; }
+  .flag-warn { color: var(--warn); font-weight: 600; }
+  .flag-ok { color: var(--ok); }
+  ul.issues { font: .95rem/1.5 system-ui, sans-serif; padding-left: 20px; }
+  .briefing h3 { font-size: 1.05rem; margin: 20px 0 4px; }
+  .briefing p { margin: 6px 0; }
+  .empty { color: var(--muted); font: .95rem system-ui, sans-serif; }
+  footer { margin-top: 48px; font: .85rem/1.5 system-ui, sans-serif; color: var(--muted); }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Forage</h1>
+  <p class="lede">See how search engines and AI crawlers find your site: what the sitemap offers, how deep each section sits, what robots.txt blocks, and how much of it Common Crawl has seen.</p>
+
+  <form id="form" novalidate>
+    <label for="url">Site to check</label>
+    <input id="url" name="url" type="text" placeholder="example.com" autocomplete="url" required>
+
+    <details>
+      <summary>More options</summary>
+      <label for="competitors">Compare with other sites (optional)</label>
+      <textarea id="competitors" name="competitors" placeholder="one site per line"></textarea>
+      <p class="hint">Up to a few sites. Each one adds time to the check.</p>
+
+      <label for="priority">Your sections, most important first (optional)</label>
+      <input id="priority" name="priority" type="text" placeholder="news, opinion, features, business, sport, entertainment, sci-tech, archive">
+      <p class="hint">Separate with commas. Leave empty to use the list shown.</p>
+    </details>
+
+    <button id="go" type="submit">Check this site</button>
+  </form>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="report"></div>
+
+  <footer>Forage is open source (MIT). Everything it reads is public: the sitemap, robots.txt, the site's own pages, and Common Crawl. A check usually takes a few minutes.</footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var form = document.getElementById("form");
+  var go = document.getElementById("go");
+  var statusEl = document.getElementById("status");
+  var report = document.getElementById("report");
+
+  // Every value shown comes from the site being checked, so it is set as text, never as HTML.
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    (children || []).forEach(function (c) {
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  function setStatus(text, isError) {
+    statusEl.textContent = text;
+    statusEl.className = isError ? "error" : "";
+  }
+
+  var LABELS = {
+    section: "Section", url_count: "URLs in sitemap", avg_depth: "Average depth",
+    spider_depth: "Depth found by crawling", editorial_rank: "Your priority",
+    problem: "Finding", site: "Site", total_sitemap_urls: "URLs in sitemap",
+    sections_in_sitemap: "Sections", avg_url_depth: "Average depth",
+    sitemaps_in_robots: "Sitemaps named in robots.txt", archive_blocked: "Archive blocked",
+    search_params_blocked: "Search pages blocked"
+  };
+
+  function cellText(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    if (v === true) return "Yes";
+    if (v === false) return "No";
+    if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : v.toFixed(1);
+    if (typeof v === "object") return JSON.stringify(v);
+    return String(v);
+  }
+
+  function table(rows, flagColumn) {
+    if (!rows || !rows.length) return el("p", { "class": "empty" }, ["Nothing found."]);
+    var cols = Object.keys(rows[0]);
+    var head = el("tr", null, cols.map(function (c) { return el("th", { scope: "col" }, [LABELS[c] || c.replace(/_/g, " ")]); }));
+    var body = rows.map(function (r) {
+      return el("tr", null, cols.map(function (c) {
+        var td = el("td", null, [cellText(r[c])]);
+        if (c === flagColumn) td.className = r[c] === "OK" ? "flag-ok" : "flag-bad";
+        return td;
+      }));
+    });
+    return el("div", { "class": "table-wrap" }, [el("table", null, [el("thead", null, [head]), el("tbody", null, body)])]);
+  }
+
+  // The briefing is plain lines with "#" headings and **bold**; render as text with only those two marks.
+  function briefing(text) {
+    var box = el("div", { "class": "briefing" });
+    var heading = null; // held until a line follows it, so an empty part shows no heading
+    (text || "").split("\n").forEach(function (line) {
+      if (!line.trim()) return;
+      var h = line.match(/^(#+)\s*(.*)$/);
+      if (h) {
+        heading = h[1].length === 1 ? null : el("h3", null, [h[2]]); // the page already names the site
+        return;
+      }
+      if (heading) { box.appendChild(heading); heading = null; }
+      var p = el("p");
+      line.replace(/^[-*]\s+/, "• ").split(/\*\*/).forEach(function (part, i) {
+        p.appendChild(i % 2 ? el("strong", null, [part]) : document.createTextNode(part));
+      });
+      box.appendChild(p);
+    });
+    return box;
+  }
+
+  function section(title, body) {
+    return el("section", null, [el("h2", null, [title])].concat(body));
+  }
+
+  function render(r) {
+    report.textContent = "";
+    report.appendChild(el("h2", null, ["Report for " + r.site]));
+    report.appendChild(briefing(r.briefing));
+
+    report.appendChild(section("Priority against depth", [
+      el("p", { "class": "hint" }, ["Sections you rank highly should be few clicks from the home page. Depth is the number of clicks."]),
+      table(r.mismatch, "problem")
+    ]));
+
+    report.appendChild(section("What the sitemap offers", [table(r.sitemap_summary)]));
+    report.appendChild(section("What crawling the site finds", [table(r.depth_summary)]));
+
+    var ccNote = r.cc_snapshot ? "From Common Crawl snapshot " + r.cc_snapshot + "." : "The list of Common Crawl snapshots could not be read.";
+    report.appendChild(section("Common Crawl coverage", [el("p", { "class": "hint" }, [ccNote]), table(r.cc)]));
+
+    if (r.competitors && r.competitors.length) {
+      report.appendChild(section("Compared with other sites", [table(r.competitors)]));
+    }
+  }
+
+  function lines(text, sep) {
+    return (text || "").split(sep).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  function poll(jobId) {
+    fetch("api/analyse/" + encodeURIComponent(jobId)).then(function (res) {
+      if (!res.ok) throw new Error(res.status === 404 ? "The check was lost, perhaps because Forage restarted. Please run it again." : "Forage answered " + res.status + ".");
+      return res.json();
+    }).then(function (job) {
+      if (job.status === "done") {
+        setStatus("Done.");
+        go.disabled = false;
+        render(job.result);
+      } else if (job.status === "error") {
+        setStatus("The check failed: " + (job.error || "no reason given") + ".", true);
+        go.disabled = false;
+      } else {
+        setStatus(job.step || "Working…");
+        setTimeout(function () { poll(jobId); }, 2500);
+      }
+    }).catch(function (err) {
+      setStatus(err.message, true);
+      go.disabled = false;
+    });
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var url = document.getElementById("url").value.trim();
+    if (!url) { setStatus("Type the site to check.", true); return; }
+    var body = { url: url, competitors: lines(document.getElementById("competitors").value, /\n/) };
+    var priority = lines(document.getElementById("priority").value, ",");
+    if (priority.length) body.priority = priority;
+
+    go.disabled = true;
+    report.textContent = "";
+    setStatus("Starting…");
+    fetch("api/analyse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(res.status === 429 ? "Too many checks in a minute. Wait a moment and try again." : "Forage refused this site: " + (data.detail || res.status) + ".");
+        return data;
+      });
+    }).then(function (data) { poll(data.job_id); })
+      .catch(function (err) { setStatus(err.message, true); go.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

@@ -6,3 +6,7 @@
 **/*.errors.txt
 **/webapp/audit_log.db
 fly.toml
+.env
+.env.*
+!.env.example
+onlinejourno-installer-manifest.json
